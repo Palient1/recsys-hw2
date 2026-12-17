@@ -3,7 +3,7 @@
 import numpy as np
 from numba import njit
 
-from .pairs import FEATURES, booster
+from .pairs import FEATURES, booster, predict
 
 
 def edges(pairs, n):
@@ -48,12 +48,14 @@ def attractiveness(history, train, pairs, seed, trees=100):
     model = booster(seed, trees).fit(
         pairs.iloc[row][features], y, sample_weight=counts[row, y]
     )
-    pairs["attr"] = model.predict_proba(pairs[features])[:, 1].astype("f")
+    pairs["attr"] = predict(model, pairs, features)
     return counts.sum(axis=0)
 
 
 def sorted_lists(pairs, score, n):
-    order = pairs.sort_values(["anchor", score, "item"], ascending=[True, False, True])
+    order = pairs[["anchor", "item", score]].sort_values(
+        ["anchor", score, "item"], ascending=[True, False, True]
+    )
     return edges(order, n)
 
 

@@ -4,6 +4,14 @@ from lightgbm import LGBMClassifier
 from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.preprocessing import normalize
 
+from .neighbors import (
+    graph_cosines,
+    graph_neighbors,
+    pair_cosines,
+    sparse_neighbors,
+    union,
+)
+
 
 def tfidf(texts, chars=False):
     params = (
@@ -66,20 +74,53 @@ def candidates(history, z, titles, graph_k=60, cf_k=60, title_k=30):
     pairs = pd.concat(frames, ignore_index=True)
     a, b = pairs.anchor.to_numpy(), pairs.item.to_numpy()
     pairs["words"] = dot_pairs(tfidf(titles), a, b)
+    return add_statistics(pairs, pos, history)
+
+
+def full_candidates(history, z, titles, graph_k=60, cf_k=60, title_k=30):
+    """Поиск по всему каталогу, включая статьи без лайков."""
+    pos = (history > 0).T.tocsr().astype("f")
+    cf = normalize(pos)
+    warm = np.diff(pos.indptr) > 0
+    z = z.copy()
+    z[~warm] = 0
+    graph = graph_neighbors(z, warm, graph_k)
+    collaborative = sparse_neighbors(cf, cf_k)
+    char = tfidf(titles, chars=True)
+    by_title = sparse_neighbors(char, title_k)
+    a, b = union((graph, collaborative, by_title))
+    del graph, collaborative, by_title
+    pairs = pd.DataFrame(
+        {
+            "anchor": a,
+            "item": b,
+            "graph": graph_cosines(z, a, b),
+            "cf": pair_cosines(cf, a, b),
+            "chars": pair_cosines(char, a, b),
+            "words": pair_cosines(tfidf(titles), a, b),
+        },
+        copy=False,
+    )
+    return add_statistics(pairs, pos, history)
+
+
+def add_statistics(pairs, pos, history):
+    n = history.shape[1]
+    a, b = pairs.anchor.to_numpy(), pairs.item.to_numpy()
     likes = np.diff(pos.indptr).astype("f")
     views = np.bincount(history.indices, minlength=n).astype("f")
     pairs["common"] = np.rint(pairs.cf * np.sqrt(likes[a] * likes[b]))
-    pairs["conditional"] = pairs.common / likes[a]
+    pairs["conditional"] = pairs.common / np.maximum(likes[a], 1)
     for name, ids in [("src", a), ("dst", b)]:
         pairs[name + "_likes"] = likes[ids]
         pairs[name + "_rate"] = (likes[ids] + 10) / (views[ids] + 50)
     return pairs
 
 
-def weak_labels(pairs, bodies, cutoff):
+def weak_labels(pairs, bodies, cutoff, similarity=pair_cosines):
     text = tfidf(bodies)
     a, b = pairs.anchor.to_numpy(), pairs.item.to_numpy()
-    sim = dot_pairs(text, a, b)
+    sim = similarity(text, a, b)
     valid = np.diff(text.indptr) >= 10
     return np.where(valid[a] & valid[b], (sim >= cutoff).astype("i1"), -1), sim
 
@@ -112,6 +153,14 @@ def booster(seed, trees):
     )
 
 
+def predict(model, pairs, features):
+    scores = np.empty(len(pairs), dtype="f")
+    for start in range(0, len(pairs), 200000):
+        s = slice(start, start + 200000)
+        scores[s] = model.predict_proba(pairs.iloc[s][features])[:, 1]
+    return scores
+
+
 def relevance(pairs, labels, seed, trees=100):
     a, b = pairs.anchor.to_numpy(), pairs.item.to_numpy()
     # Оба направления пары всегда попадают в одну часть.
@@ -119,5 +168,5 @@ def relevance(pairs, labels, seed, trees=100):
     valid = pd.util.hash_array(key) % 5 == 0
     train = ~valid & (labels >= 0)
     model = booster(seed, trees).fit(pairs.loc[train, FEATURES], labels[train])
-    pairs["rel"] = model.predict_proba(pairs[FEATURES])[:, 1].astype("f")
+    pairs["rel"] = predict(model, pairs, FEATURES)
     return valid & (labels >= 0)

@@ -7,7 +7,7 @@ import pandas as pd
 from models.data import catalog_split, metadata, prepare, split_train
 from models.evaluation import check_tens, metrics
 from models.graph import lightgcn
-from models.pairs import candidates, relevance, weak_labels
+from models.pairs import candidates, dot_pairs, relevance, weak_labels
 from models.ranking import attractiveness, final_tens, recommend
 from threadpoolctl import threadpool_limits
 
@@ -23,7 +23,7 @@ def fit_and_predict(size):
     z, _ = lightgcn(history, SEED)
     with threadpool_limits(limits=4, user_api="blas"):
         pairs = candidates(history, z, titles)
-    labels, _ = weak_labels(pairs, bodies, 0.08)
+    labels, _ = weak_labels(pairs, bodies, 0.08, similarity=dot_pairs)
     del bodies, titles
     relevance(pairs, labels, SEED)
     filtered = pairs.loc[pairs.rel >= KEEP].copy()
@@ -64,9 +64,9 @@ def paired_scores(tens, targets):
     return scores, hits, valid
 
 
-def compare():
+def compare(full_targets=False):
     raw = split_train(SEED)
-    ids, (_, _, val) = catalog_split(raw, LARGE)
+    ids, (_, _, val) = catalog_split(raw, None if full_targets else LARGE)
     targets = val > 0
     total = int(((raw[3] == 1) & (raw[4] == 2)).sum())
     del raw
@@ -125,4 +125,7 @@ if __name__ == "__main__":
     prepare()
     for catalog_size in (SMALL, LARGE):
         fit_and_predict(catalog_size)
+    print("Общие цели из первых 30 тысяч статей")
     print(compare().to_string(index=False))
+    print("Все цели для сопоставления с полным каталогом в ноутбуке")
+    print(compare(full_targets=True).to_string(index=False))

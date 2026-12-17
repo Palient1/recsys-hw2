@@ -89,11 +89,14 @@ def split_train(seed):
         return tuple(data[k] for k in ("items", "ptr", "col", "y", "fold"))
 
 
-def catalog_split(raw, size):
+def catalog_split(raw, size=None):
     items, ptr, col, y, fold = raw
     likes = np.bincount(col[(fold == 0) & (y == 1)], minlength=len(items))
+    if size is None:
+        size = len(items)
+    if not 0 < size <= len(items):
+        raise ValueError("Размер каталога вне диапазона")
     selected = np.lexsort((items, -likes))[:size]
-    assert likes[selected[-1]] > 0
     mapping = np.full(len(items), -1, dtype="i4")
     mapping[selected] = np.arange(size)
     ids = mapping[col]
